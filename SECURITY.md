@@ -6,7 +6,7 @@ tmux-image-paste bridges your Mac clipboard — which regularly contains passwor
 
 - The Mac server binds to `127.0.0.1` only. The sole remote path to it is the SSH reverse tunnel, which also binds to the remote's loopback.
 - Every request needs the shared token (constant-time comparison, re-read per request). The token travels to `curl` via stdin, never argv, so it does not appear in `/proc/*/cmdline`.
-- Token files are mode `600` on both machines. The `Server` header does not reveal software versions. Tokens are never written to logs.
+- Token files are mode `600` on both machines. The `Server` header carries no version numbers. Tokens are never written to logs.
 - The remote client validates responses (PNG magic bytes, atomic rename), so an interrupted transfer never leaves a partial file at a valid-looking path.
 
 ## What it deliberately does not guarantee
@@ -26,7 +26,7 @@ While the bridge is up, **any process running as your user on the remote machine
 IMAGEPASTE_MODE=armed
 ```
 
-The server then answers `409 not armed` until you explicitly run `imagepaste-server arm [seconds]` on the Mac, and serves **exactly one** image request per arm. The exposure window shrinks from "whenever the tunnel is up" to "the few seconds after you decided to paste".
+The server then answers `409 not armed` until you explicitly run `imagepaste-server arm [seconds]` on the Mac, and serves **exactly one successful image transfer** per arm (a "no image" miss does not consume it). The exposure window shrinks from "whenever the tunnel is up" to "the few seconds after you decided to paste".
 
 ## Reporting
 

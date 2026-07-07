@@ -30,7 +30,8 @@ case "${1:-}" in
         host="$2"
         launchctl bootout "gui/$(id -u)/dev.tmux-image-paste.tunnel.$host" 2>/dev/null || true
         rm -f "$HOME/Library/LaunchAgents/dev.tmux-image-paste.tunnel.$host.plist"
-        perl -0777 -i -pe "s/\n?\Q$MARK_OPEN\E.*?\Q$MARK_CLOSE\E\n?//s" "$HOME/.ssh/config"
+        # per-host markers: only this host's block is removed
+        perl -0777 -i -pe "s/\n?\Q$MARK_OPEN $host\E.*?\Q$MARK_CLOSE $host\E\n?//s" "$HOME/.ssh/config"
         echo "tunnel to $host removed"
         ;;
     remote)

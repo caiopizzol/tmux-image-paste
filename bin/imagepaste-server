@@ -6,13 +6,14 @@ Protocol (GET /image, header X-ImagePaste-Token):
   403 text       missing or bad token
   404 text       no image on the clipboard
   409 text       armed mode: server is not currently armed
+  500 text       clipboard reader failed (missing/broken READ_IMAGE_CMD)
 
 Listens on 127.0.0.1 only; remote clients reach it through an SSH
 reverse tunnel. See SECURITY.md for the threat model.
 
 Subcommands:
   (none) / serve   run the server (this is what launchd runs)
-  arm [SECONDS]    allow exactly one image request within SECONDS (default 10)
+  arm [SECONDS]    allow one successful image transfer within SECONDS (default 10)
   disarm           cancel a pending arm window
 """
 
@@ -56,6 +57,10 @@ def load_config():
 
 CONF = load_config()
 
+# launchd starts services with a minimal PATH that excludes Homebrew,
+# where pngpaste lives
+os.environ["PATH"] = os.environ.get("PATH", "") + ":/opt/homebrew/bin:/usr/local/bin"
+
 
 def log(msg):
     print(msg, file=sys.stderr, flush=True)
@@ -76,17 +81,26 @@ def consume_arm():
     return time.time() <= armed_until
 
 
+class ReaderUnavailable(Exception):
+    pass
+
+
 def read_clipboard_image():
     """Run the configured reader with a temp output path; bytes or None.
 
     Reader contract: invoked with one argument (the output file path),
     writes a PNG there and exits 0 only when the clipboard has an image.
+    Raises ReaderUnavailable when the reader itself cannot run - that is
+    a broken install, not an empty clipboard, and must not look like 404.
     """
     cmd = shlex.split(CONF["IMAGEPASTE_READ_IMAGE_CMD"])
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
         tmp_path = tmp.name
     try:
-        result = subprocess.run(cmd + [tmp_path], capture_output=True, timeout=10)
+        try:
+            result = subprocess.run(cmd + [tmp_path], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ReaderUnavailable("%s: %s" % (cmd[0], exc)) from exc
         if result.returncode != 0 or os.path.getsize(tmp_path) == 0:
             return None
         with open(tmp_path, "rb") as f:
@@ -99,8 +113,8 @@ def read_clipboard_image():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "imagepaste/1.0"
-    sys_version = ""  # keep the Python version out of the Server header
+    server_version = "imagepaste"  # no version:
+    sys_version = ""               # the Server header reveals nothing dated
 
     def log_message(self, fmt, *args):
         # default handler logs only the request line; the token is a
@@ -132,7 +146,12 @@ class Handler(BaseHTTPRequestHandler):
         if CONF["IMAGEPASTE_MODE"] == "armed" and not consume_arm():
             self._text(409, "not armed")
             return
-        data = read_clipboard_image()
+        try:
+            data = read_clipboard_image()
+        except ReaderUnavailable as exc:
+            log("clipboard reader failed: %s" % exc)
+            self._text(500, "clipboard reader failed")
+            return
         if data is None:
             self._text(404, "no image on clipboard")
             return
@@ -163,7 +182,7 @@ def arm(seconds):
     os.makedirs(CONFIG_DIR, exist_ok=True)
     with open(ARM_PATH, "w") as f:
         f.write(str(time.time() + seconds))
-    print("armed for %ds (one image request)" % seconds)
+    print("armed for %ds (one successful image transfer)" % seconds)
 
 
 def disarm():

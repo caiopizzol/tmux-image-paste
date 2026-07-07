@@ -24,7 +24,9 @@ check_token() {
     elif [ ! -s "$TOKEN_FILE" ]; then
         bad "token" "empty"
     else
-        perms=$(stat -f %Lp "$TOKEN_FILE" 2>/dev/null || stat -c %a "$TOKEN_FILE" 2>/dev/null)
+        # GNU stat first: BSD's -f flag is valid-but-wrong on GNU (it
+        # means filesystem status there), so the reverse order misfires
+        perms=$(stat -c %a "$TOKEN_FILE" 2>/dev/null || stat -f %Lp "$TOKEN_FILE" 2>/dev/null)
         if [ "$perms" = "600" ]; then
             ok "token"
         else
@@ -58,12 +60,20 @@ if [ "$(uname)" = "Darwin" ]; then
         bad "server service" "launchctl print gui/\$(id -u)/dev.tmux-image-paste.server"
     fi
     check_server_http "server http"
-    tunnels=$(launchctl list 2>/dev/null | grep -c "dev.tmux-image-paste.tunnel" || true)
-    if [ "${tunnels:-0}" -gt 0 ]; then
-        ok "tunnel service" "$tunnels loaded"
-    else
-        bad "tunnel service" "run install.sh tunnel <host>"
-    fi
+    # "running" means the ssh process is alive, not that the forward is
+    # usable end-to-end; run doctor on the remote to test the full path
+    found=""
+    for plist in "$HOME"/Library/LaunchAgents/dev.tmux-image-paste.tunnel.*.plist; do
+        [ -e "$plist" ] || continue
+        found=1
+        label=$(basename "$plist" .plist)
+        if launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -q "state = running"; then
+            ok "tunnel" "$label running"
+        else
+            bad "tunnel" "$label not running"
+        fi
+    done
+    [ -n "$found" ] || bad "tunnel" "none installed; run install.sh tunnel <host>"
 else
     echo "imagepaste doctor (remote)"
     if command -v curl >/dev/null 2>&1; then

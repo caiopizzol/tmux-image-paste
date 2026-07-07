@@ -68,6 +68,13 @@ EOF
     [[ "$output" == *"not armed"* ]]
 }
 
+@test "500 reports Mac server error" {
+    stub_curl 500 empty
+    run "$REPO/bin/imagepaste-tmux"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"server error"* ]]
+}
+
 @test "200 with invalid body is rejected, no partial file kept" {
     stub_curl 200 junk
     run "$REPO/bin/imagepaste-tmux"

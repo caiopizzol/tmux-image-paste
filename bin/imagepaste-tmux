@@ -90,6 +90,7 @@ case "$HTTP_CODE" in
     403) fail "bad token" ;;
     404) fail "no image on Mac clipboard" ;;
     409) fail "not armed (run: imagepaste-server arm)" ;;
+    500) fail "Mac server error (check its log)" ;;
     *)   fail "tunnel down" ;;
 esac
 

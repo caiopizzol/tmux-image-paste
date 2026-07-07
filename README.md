@@ -61,7 +61,7 @@ Everything else lives in `~/.config/tmux-image-paste/config` (`KEY=VALUE`, both 
 | Key | Default | Where |
 |---|---|---|
 | `IMAGEPASTE_PORT` | `47391` | both |
-| `IMAGEPASTE_MODE` | `always` (`armed` = one paste per explicit `imagepaste-server arm`) | Mac |
+| `IMAGEPASTE_MODE` | `always` (`armed` = one successful paste per explicit `imagepaste-server arm`) | Mac |
 | `IMAGEPASTE_READ_IMAGE_CMD` | `pngpaste` (any command that writes a PNG to `$1`) | Mac |
 | `IMAGEPASTE_SAVE_DIR` | `~/incoming/clipboard` | remote |
 
@@ -69,7 +69,7 @@ Rotate the shared token anytime with `imagepaste-token rotate mybox`.
 
 ## Troubleshooting
 
-Run `imagepaste-doctor` on either machine — it checks each link and prints the first broken one.
+Run `imagepaste-doctor` on either machine — it checks the pieces reachable from the machine it runs on.
 
 The paste log on the remote is the source of truth (`~/.local/state/tmux-image-paste.log`):
 

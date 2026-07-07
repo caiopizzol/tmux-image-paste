@@ -125,6 +125,13 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(server.get(token=TOKEN)[0], 200)
         self.assertEqual(server.get(token=TOKEN)[0], 409)
 
+    def test_broken_reader_is_500_not_404(self):
+        server = self.run_server()
+        os.unlink(os.path.join(server.dir, "reader"))
+        status, body, _ = server.get(token=TOKEN)
+        self.assertEqual(status, 500)
+        self.assertIn(b"reader failed", body)
+
     def test_server_header_hides_python_version(self):
         _, _, headers = self.run_server().get(token=TOKEN)
         self.assertNotIn("Python", headers.get("Server", ""))

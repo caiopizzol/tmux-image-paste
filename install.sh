@@ -70,7 +70,9 @@ install_tunnel() {
     else
         {
             echo ""
-            echo "$MARK_OPEN"
+            # per-host markers so uninstalling one host's tunnel cannot
+            # remove another's block
+            echo "$MARK_OPEN $host"
             echo "# dedicated tunnel for tmux-image-paste, supervised by launchd"
             echo "Host ${host}-imagepaste"
             echo "  HostName $hostname"
@@ -82,7 +84,7 @@ install_tunnel() {
             echo "  ExitOnForwardFailure yes"
             echo "  ServerAliveInterval 30"
             echo "  ServerAliveCountMax 3"
-            echo "$MARK_CLOSE"
+            echo "$MARK_CLOSE $host"
         } >> "$sshconf"
     fi
     plist="$HOME/Library/LaunchAgents/dev.tmux-image-paste.tunnel.$host.plist"
