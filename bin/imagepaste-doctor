@@ -1,0 +1,95 @@
+#!/bin/sh
+# imagepaste-doctor: explain the state of the bridge in human terms.
+# Run it on the Mac (checks server + tunnel services) or on the remote
+# (checks tunnel reachability, token, save dir, tmux binding, last paste).
+
+set -u
+
+CONFIG_DIR="${IMAGEPASTE_CONFIG_DIR:-$HOME/.config/tmux-image-paste}"
+TOKEN_FILE="$CONFIG_DIR/token"
+LOG_FILE="${IMAGEPASTE_LOG_FILE:-$HOME/.local/state/tmux-image-paste.log}"
+
+IMAGEPASTE_PORT=47391
+# shellcheck disable=SC1091
+[ -r "$CONFIG_DIR/config" ] && . "$CONFIG_DIR/config"
+PORT="${IMAGEPASTE_PORT}"
+
+FAILURES=0
+ok()   { printf '%-16s ok%s\n' "$1:" "${2:+ ($2)}"; }
+bad()  { printf '%-16s FAIL%s\n' "$1:" "${2:+ ($2)}"; FAILURES=$((FAILURES + 1)); }
+
+check_token() {
+    if [ ! -f "$TOKEN_FILE" ]; then
+        bad "token" "missing: $TOKEN_FILE"
+    elif [ ! -s "$TOKEN_FILE" ]; then
+        bad "token" "empty"
+    else
+        perms=$(stat -f %Lp "$TOKEN_FILE" 2>/dev/null || stat -c %a "$TOKEN_FILE" 2>/dev/null)
+        if [ "$perms" = "600" ]; then
+            ok "token"
+        else
+            bad "token" "mode $perms, want 600"
+        fi
+    fi
+}
+
+check_server_http() {
+    # 403 without a token means the server answered: reachable and healthy
+    code=$(curl -s -o /dev/null -w '%{http_code}' --connect-timeout 3 \
+        "http://127.0.0.1:${PORT}/image" 2>/dev/null)
+    case "$code" in
+        403) ok "$1" ;;
+        000|"") bad "$1" "nothing answering on 127.0.0.1:${PORT}" ;;
+        *) ok "$1" "unexpected status $code" ;;
+    esac
+}
+
+if [ "$(uname)" = "Darwin" ]; then
+    echo "imagepaste doctor (mac)"
+    if command -v pngpaste >/dev/null 2>&1; then
+        ok "pngpaste"
+    else
+        bad "pngpaste" "brew install pngpaste"
+    fi
+    check_token
+    if launchctl print "gui/$(id -u)/dev.tmux-image-paste.server" 2>/dev/null | grep -q "state = running"; then
+        ok "server service"
+    else
+        bad "server service" "launchctl print gui/\$(id -u)/dev.tmux-image-paste.server"
+    fi
+    check_server_http "server http"
+    tunnels=$(launchctl list 2>/dev/null | grep -c "dev.tmux-image-paste.tunnel" || true)
+    if [ "${tunnels:-0}" -gt 0 ]; then
+        ok "tunnel service" "$tunnels loaded"
+    else
+        bad "tunnel service" "run install.sh tunnel <host>"
+    fi
+else
+    echo "imagepaste doctor (remote)"
+    if command -v curl >/dev/null 2>&1; then
+        ok "curl"
+    else
+        bad "curl" "required"
+    fi
+    check_token
+    check_server_http "tunnel+server"
+    if [ -n "${TMUX:-}" ] || tmux info >/dev/null 2>&1; then
+        binding=$(tmux list-keys 2>/dev/null | grep imagepaste-tmux | head -1 | awk '{print $4}')
+        if [ -n "$binding" ]; then
+            ok "tmux binding" "$binding"
+        else
+            bad "tmux binding" "not loaded; see README Install"
+        fi
+    else
+        bad "tmux" "no tmux server running"
+    fi
+    if [ -f "$LOG_FILE" ]; then
+        last=$(tail -1 "$LOG_FILE")
+        ok "last attempt" "$last"
+    else
+        ok "last attempt" "none yet"
+    fi
+fi
+
+[ "$FAILURES" -eq 0 ] && echo "all checks passed" || echo "$FAILURES check(s) failed"
+exit "$FAILURES"

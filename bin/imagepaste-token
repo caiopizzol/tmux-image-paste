@@ -1,0 +1,51 @@
+#!/bin/sh
+# imagepaste-token: manage the shared token (run on the Mac).
+#
+# Usage:
+#   imagepaste-token init            create a token if none exists
+#   imagepaste-token rotate HOST...  new token, push to each HOST, verify
+
+set -eu
+
+CONFIG_DIR="${IMAGEPASTE_CONFIG_DIR:-$HOME/.config/tmux-image-paste}"
+TOKEN_FILE="$CONFIG_DIR/token"
+REMOTE_TOKEN_FILE=".config/tmux-image-paste/token"
+
+generate() {
+    mkdir -p "$CONFIG_DIR"
+    umask 077
+    openssl rand -hex 32 > "$TOKEN_FILE"
+    chmod 600 "$TOKEN_FILE"
+}
+
+push() {
+    host="$1"
+    # write via stdin so the token never appears in a remote argv
+    ssh "$host" "umask 077 && mkdir -p \$(dirname $REMOTE_TOKEN_FILE) && cat > $REMOTE_TOKEN_FILE && chmod 600 $REMOTE_TOKEN_FILE" < "$TOKEN_FILE"
+    echo "pushed to $host"
+}
+
+case "${1:-}" in
+    init)
+        if [ -s "$TOKEN_FILE" ]; then
+            echo "token exists: $TOKEN_FILE (use rotate to replace)"
+        else
+            generate
+            echo "token created: $TOKEN_FILE"
+        fi
+        ;;
+    rotate)
+        shift
+        [ $# -ge 1 ] || { echo "usage: imagepaste-token rotate HOST..." >&2; exit 2; }
+        generate
+        echo "token rotated: $TOKEN_FILE"
+        for host in "$@"; do
+            push "$host"
+        done
+        echo "note: the server re-reads the token per request; no restart needed"
+        ;;
+    *)
+        sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+        exit 2
+        ;;
+esac

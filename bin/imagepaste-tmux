@@ -1,0 +1,116 @@
+#!/bin/sh
+# imagepaste-tmux: fetch the Mac clipboard image over the SSH reverse
+# tunnel, save it locally, and type its path into a tmux pane.
+#
+# Usage: imagepaste-tmux [PANE_ID] [--forward-on-fail]
+#   PANE_ID            tmux pane to type into; bindings pass #{pane_id}
+#   --forward-on-fail  on any failure, silently deliver a literal Ctrl+V
+#                      to the pane instead of showing an error (used by
+#                      the opt-in smart Ctrl+V binding)
+
+set -eu
+
+CONFIG_DIR="${IMAGEPASTE_CONFIG_DIR:-$HOME/.config/tmux-image-paste}"
+TOKEN_FILE="$CONFIG_DIR/token"
+LOG_FILE="${IMAGEPASTE_LOG_FILE:-$HOME/.local/state/tmux-image-paste.log}"
+
+# defaults, overridable by CONFIG_DIR/config and then the environment
+IMAGEPASTE_PORT=47391
+IMAGEPASTE_SAVE_DIR="$HOME/incoming/clipboard"
+# shellcheck disable=SC1091
+[ -r "$CONFIG_DIR/config" ] && . "$CONFIG_DIR/config"
+PORT="${IMAGEPASTE_PORT}"
+SAVE_DIR="${IMAGEPASTE_SAVE_DIR}"
+URL="http://127.0.0.1:${PORT}/image"
+
+PANE="${1:-${TMUX_PANE:-}}"
+FORWARD_ON_FAIL=""
+[ "${2:-}" = "--forward-on-fail" ] && FORWARD_ON_FAIL=1
+
+mkdir -p "$(dirname "$LOG_FILE")"
+logline() {
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) pane=${PANE:-none} $*" >> "$LOG_FILE"
+}
+
+TMP_FILE=""
+cleanup() {
+    # explicit if: a failing `[ ... ] &&` here would become the script's
+    # exit status via the EXIT trap under bash-as-sh
+    if [ -n "$TMP_FILE" ]; then
+        rm -f "$TMP_FILE"
+    fi
+}
+trap cleanup EXIT INT TERM HUP
+
+fail() {
+    reason="$1"
+    logline "outcome=fail reason=\"$reason\" http=${HTTP_CODE:-none} forwarded=${FORWARD_ON_FAIL:-0}"
+    if [ -n "${TMUX:-}" ]; then
+        if [ -n "$FORWARD_ON_FAIL" ]; then
+            # send-keys injects directly into the pane's program,
+            # bypassing key tables, so this cannot re-trigger the binding
+            tmux send-keys ${PANE:+-t "$PANE"} C-v
+        else
+            tmux display-message "imagepaste: $reason"
+        fi
+        # exit 0 under tmux: a nonzero exit makes tmux overwrite the
+        # message above with a cryptic "'...' returned 1"
+        exit 0
+    fi
+    echo "imagepaste: $reason" >&2
+    exit 1
+}
+
+command -v curl >/dev/null 2>&1 || fail "curl not found"
+[ -r "$TOKEN_FILE" ] || fail "no token file (run install.sh remote from your Mac)"
+TOKEN=$(cat "$TOKEN_FILE")
+[ -n "$TOKEN" ] || fail "empty token file"
+
+mkdir -p "$SAVE_DIR"
+chmod 700 "$SAVE_DIR"
+
+TS=$(date -u +%Y%m%dT%H%M%SZ)
+RAND=$(od -An -N4 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' || echo $$)
+OUT_FILE="$SAVE_DIR/clip-${TS}-${RAND}.png"
+
+# Download into a hidden temp file in the same directory; only an atomic
+# mv after validation can produce a file at the final .png name, so an
+# interrupted transfer never leaves a partial at a valid-looking path.
+TMP_FILE=$(mktemp "$SAVE_DIR/.clip.XXXXXX") || fail "cannot create temp file"
+
+HTTP_CODE=""
+# token goes to curl via stdin, never argv: /proc/*/cmdline is readable
+# by every user on the box
+HTTP_CODE=$(printf 'header = "X-ImagePaste-Token: %s"\n' "$TOKEN" | curl -s -S \
+    --config - -o "$TMP_FILE" -w '%{http_code}' \
+    --connect-timeout 3 --max-time 10 "$URL" 2>/dev/null) || fail "tunnel down"
+
+case "$HTTP_CODE" in
+    200) ;;
+    403) fail "bad token" ;;
+    404) fail "no image on Mac clipboard" ;;
+    409) fail "not armed (run: imagepaste-server arm)" ;;
+    *)   fail "tunnel down" ;;
+esac
+
+[ -s "$TMP_FILE" ] || fail "empty response"
+
+MAGIC=$(od -An -N8 -tx1 "$TMP_FILE" 2>/dev/null | tr -d ' \n')
+case "$MAGIC" in
+    89504e470d0a1a0a*) ;;
+    *) fail "not a valid PNG" ;;
+esac
+
+mv -f "$TMP_FILE" "$OUT_FILE"
+TMP_FILE=""
+logline "outcome=success http=$HTTP_CODE path=$OUT_FILE"
+
+if [ -n "${TMUX:-}" ]; then
+    # target pane pinned so a focus change mid-fetch cannot type the
+    # path into the wrong pane
+    tmux send-keys ${PANE:+-t "$PANE"} -l "$OUT_FILE "
+else
+    echo "$OUT_FILE"
+fi
+
+exit 0

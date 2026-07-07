@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""imagepaste-server: serve the macOS clipboard image to remote clients.
+
+Protocol (GET /image, header X-ImagePaste-Token):
+  200 image/png  clipboard has an image
+  403 text       missing or bad token
+  404 text       no image on the clipboard
+  409 text       armed mode: server is not currently armed
+
+Listens on 127.0.0.1 only; remote clients reach it through an SSH
+reverse tunnel. See SECURITY.md for the threat model.
+
+Subcommands:
+  (none) / serve   run the server (this is what launchd runs)
+  arm [SECONDS]    allow exactly one image request within SECONDS (default 10)
+  disarm           cancel a pending arm window
+"""
+
+import hmac
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+CONFIG_DIR = os.path.expanduser(
+    os.environ.get("IMAGEPASTE_CONFIG_DIR", "~/.config/tmux-image-paste")
+)
+TOKEN_PATH = os.path.join(CONFIG_DIR, "token")
+ARM_PATH = os.path.join(CONFIG_DIR, "armed-until")
+
+
+def load_config():
+    """KEY=VALUE lines from CONFIG_DIR/config; environment overrides file."""
+    conf = {
+        "IMAGEPASTE_PORT": "47391",
+        "IMAGEPASTE_MODE": "always",  # always | armed
+        "IMAGEPASTE_READ_IMAGE_CMD": "pngpaste",
+    }
+    path = os.path.join(CONFIG_DIR, "config")
+    if os.path.exists(path):
+        with open(path) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                conf[key.strip()] = value.strip().strip("'\"")
+    for key in conf:
+        if key in os.environ:
+            conf[key] = os.environ[key]
+    return conf
+
+
+CONF = load_config()
+
+
+def log(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def read_token():
+    with open(TOKEN_PATH) as f:
+        return f.read().strip()
+
+
+def consume_arm():
+    """True if an arm window is open; a successful paste closes it (one-shot)."""
+    try:
+        with open(ARM_PATH) as f:
+            armed_until = float(f.read().strip())
+    except (OSError, ValueError):
+        return False
+    return time.time() <= armed_until
+
+
+def read_clipboard_image():
+    """Run the configured reader with a temp output path; bytes or None.
+
+    Reader contract: invoked with one argument (the output file path),
+    writes a PNG there and exits 0 only when the clipboard has an image.
+    """
+    cmd = shlex.split(CONF["IMAGEPASTE_READ_IMAGE_CMD"])
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+        tmp_path = tmp.name
+    try:
+        result = subprocess.run(cmd + [tmp_path], capture_output=True, timeout=10)
+        if result.returncode != 0 or os.path.getsize(tmp_path) == 0:
+            return None
+        with open(tmp_path, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "imagepaste/1.0"
+    sys_version = ""  # keep the Python version out of the Server header
+
+    def log_message(self, fmt, *args):
+        # default handler logs only the request line; the token is a
+        # header and never reaches this format string
+        log("%s - %s" % (self.address_string(), fmt % args))
+
+    def _text(self, code, body):
+        data = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path != "/image":
+            self._text(404, "not found")
+            return
+        try:
+            expected = read_token()
+        except OSError:
+            log("token file unreadable: %s" % TOKEN_PATH)
+            self._text(403, "forbidden")
+            return
+        supplied = self.headers.get("X-ImagePaste-Token", "")
+        if not expected or not hmac.compare_digest(supplied, expected):
+            self._text(403, "forbidden")
+            return
+        if CONF["IMAGEPASTE_MODE"] == "armed" and not consume_arm():
+            self._text(409, "not armed")
+            return
+        data = read_clipboard_image()
+        if data is None:
+            self._text(404, "no image on clipboard")
+            return
+        if CONF["IMAGEPASTE_MODE"] == "armed":
+            try:
+                os.unlink(ARM_PATH)
+            except OSError:
+                pass
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def serve():
+    port = int(CONF["IMAGEPASTE_PORT"])
+    server = HTTPServer(("127.0.0.1", port), Handler)
+    log("imagepaste-server listening on 127.0.0.1:%d (mode=%s)"
+        % (port, CONF["IMAGEPASTE_MODE"]))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def arm(seconds):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(ARM_PATH, "w") as f:
+        f.write(str(time.time() + seconds))
+    print("armed for %ds (one image request)" % seconds)
+
+
+def disarm():
+    try:
+        os.unlink(ARM_PATH)
+    except OSError:
+        pass
+    print("disarmed")
+
+
+def main():
+    args = sys.argv[1:]
+    if not args or args[0] == "serve":
+        serve()
+    elif args[0] == "arm":
+        arm(int(args[1]) if len(args) > 1 else 10)
+    elif args[0] == "disarm":
+        disarm()
+    else:
+        print(__doc__.strip(), file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
