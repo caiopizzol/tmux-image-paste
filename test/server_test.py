@@ -85,6 +85,7 @@ class ServerHarness:
     def stop(self):
         self.proc.terminate()
         self.proc.wait(timeout=5)
+        self.proc.stderr.close()
 
 
 class TestProtocol(unittest.TestCase):
