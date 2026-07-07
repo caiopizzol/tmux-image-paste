@@ -69,7 +69,11 @@ Rotate the shared token anytime with `imagepaste-token rotate mybox`.
 
 ## Troubleshooting
 
-Run `imagepaste-doctor` on either machine — it checks the pieces reachable from the machine it runs on.
+Run `imagepaste-doctor` on either machine — it checks the pieces reachable from the machine it runs on. Over non-interactive ssh, use the full path (`~/.local/bin` is often not on that PATH):
+
+```sh
+ssh mybox '~/.local/bin/imagepaste-doctor'
+```
 
 The paste log on the remote is the source of truth (`~/.local/state/tmux-image-paste.log`):
 
